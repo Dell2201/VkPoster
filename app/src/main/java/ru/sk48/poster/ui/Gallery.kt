@@ -29,6 +29,18 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView as Zoom
 import kotlinx.coroutines.*
 import ru.sk48.poster.MAX_PHOTOS
 
+internal class GalleryPhoto(val id: Long, takenMs: Long?, val addedSeconds: Long) {
+    val captureMs = takenMs?.takeIf { it > 0 } ?: (addedSeconds * 1000L)
+}
+internal val captureOrder = compareByDescending<GalleryPhoto> { it.captureMs }.thenByDescending { it.id }
+internal enum class PhotoSort(val title: String, val order: Comparator<GalleryPhoto>) {
+    TAKEN("По дате съёмки", captureOrder),
+    ADDED("По дате добавления", compareByDescending<GalleryPhoto> { it.addedSeconds }.thenByDescending { it.id });
+    companion object {
+        fun from(value: String?) = entries.firstOrNull { it.name == value } ?: TAKEN
+    }
+}
+
 internal fun <T> togglePick(ids: List<T>, id: T, room: Int): List<T> = when {
     id in ids -> ids.filterNot { it == id }
     ids.size < room -> ids + id
@@ -59,19 +71,26 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
     var opened by rememberSaveable { mutableStateOf<Uri?>(null) }
     var photos by remember { mutableStateOf<List<Uri>?>(null) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(access) {
+    val prefs = remember(ctx) { ctx.getSharedPreferences("gallery", android.content.Context.MODE_PRIVATE) }
+    var sort by remember { mutableStateOf(PhotoSort.from(prefs.getString("sort", null))) }
+    var menu by remember { mutableStateOf(false) }
+    LaunchedEffect(access, sort) {
         if (!access) return@LaunchedEffect
+        photos = null
+        failed = false
+        val order = sort.order
         try {
             photos = withContext(Dispatchers.IO) {
                 val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val items = ArrayList<Uri>()
-                val cursor = ctx.contentResolver.query(base, arrayOf("_id"),null,null,"date_added DESC, _id DESC") ?: error("MediaStore")
+                val items = ArrayList<GalleryPhoto>()
+                val fields = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED)
+                val cursor = ctx.contentResolver.query(base, fields,null,null,null) ?: error("MediaStore")
                 cursor.use { while (it.moveToNext()) {
                     ensureActive()
-                    val uri = ContentUris.withAppendedId(base,it.getLong(0))
-                    if (uri !in existing) items.add(uri)
+                    items.add(GalleryPhoto(it.getLong(0), if (it.isNull(1)) null else it.getLong(1), it.getLong(2)))
                 } }
-                items
+                items.sortWith(order)
+                items.mapNotNull { photo -> ContentUris.withAppendedId(base,photo.id).takeUnless { it in existing } }
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true }
     }
@@ -92,6 +111,25 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
                         if (denied) Text("Если запрос больше не появляется, разрешите доступ в настройках Android или выберите фото через систему.")
                     }
                 } else {
+                    Box(Modifier.padding(horizontal = 8.dp)) {
+                        OutlinedButton(onClick = { menu = true }) {
+                            Text(sort.title)
+                            Spacer(Modifier.width(6.dp))
+                            Text("▾")
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            PhotoSort.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text(option.title) }, onClick = {
+                                    menu = false
+                                    if (sort != option) {
+                                        photos = null
+                                        sort = option
+                                        prefs.edit().putString("sort", option.name).apply()
+                                    }
+                                })
+                            }
+                        }
+                    }
                     Text("Нажмите на фото для просмотра, на кружок для выбора",Modifier.padding(8.dp),style = MaterialTheme.typography.bodySmall)
                     val list = photos
                     Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment = Alignment.Center) {

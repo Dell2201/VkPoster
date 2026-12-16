@@ -3,6 +3,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryTest {
+    @Test fun sortChoice() {
+        val items = listOf(GalleryPhoto(1,10000,90),GalleryPhoto(2,50000,55))
+        assertEquals(PhotoSort.TAKEN, PhotoSort.from(null))
+        assertEquals(PhotoSort.TAKEN, PhotoSort.from("unknown"))
+        assertEquals(1L,items.sortedWith(PhotoSort.from(PhotoSort.ADDED.name).order).first().id)
+        assertEquals(2L,items.sortedWith(PhotoSort.from(null).order).first().id)
+    }
+    @Test fun newestCaptureFirst() {
+        val photos = listOf(GalleryPhoto(1,10000,90), GalleryPhoto(2,50000,55), GalleryPhoto(3,50000,54))
+        assertEquals(listOf(3L,2L,1L), photos.sortedWith(captureOrder).map { it.id })
+    }
+    @Test fun missingCaptureUsesAddedSeconds() {
+        val photos = listOf(GalleryPhoto(1,0,20),GalleryPhoto(2,null,30),GalleryPhoto(3,25000,50))
+        assertEquals(listOf(2L,3L,1L), photos.sortedWith(captureOrder).map { it.id })
+    }
     @Test fun orderedSelection() {
         val a = togglePick(listOf(5, 1), 3, 3)
         assertEquals(listOf(5,1,3),a)
