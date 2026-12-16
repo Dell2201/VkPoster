@@ -3,6 +3,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryTest {
+    @Test fun galleryDates() {
+        val time = java.time.Instant.parse("2025-12-31T22:15:00Z").toEpochMilli()
+        val added = java.time.Instant.parse("2026-02-10T08:00:00Z").epochSecond
+        val photo = GalleryPhoto(1,time,added)
+        val zone = java.time.ZoneId.of("Europe/Moscow")
+        assertEquals("Январь 2026",photo.labels(PhotoSort.TAKEN,zone).month)
+        assertEquals("01.01.2026",photo.labels(PhotoSort.TAKEN,zone).day)
+        assertEquals("Декабрь 2025",photo.labels(PhotoSort.TAKEN,java.time.ZoneOffset.UTC).month)
+        assertEquals("Февраль 2026",photo.labels(PhotoSort.ADDED,zone).month)
+        assertEquals("10.02.2026",GalleryPhoto(2,null,added).labels(PhotoSort.TAKEN,zone).day)
+        assertEquals("Без даты",GalleryPhoto(3,null,0).labels(PhotoSort.TAKEN,zone).month)
+    }
     @Test fun sortChoice() {
         val items = listOf(GalleryPhoto(1,10000,90),GalleryPhoto(2,50000,55))
         assertEquals(PhotoSort.TAKEN, PhotoSort.from(null))

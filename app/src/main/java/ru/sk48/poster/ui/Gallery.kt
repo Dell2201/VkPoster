@@ -29,6 +29,17 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView as Zoom
 import kotlinx.coroutines.*
 import ru.sk48.poster.MAX_PHOTOS
 
+private val monthFormat = java.time.format.DateTimeFormatter.ofPattern("LLLL yyyy",java.util.Locale.forLanguageTag("ru"))
+private val dayFormat = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy",java.util.Locale.ROOT)
+internal data class DateLabels(val month: String, val day: String)
+private data class DatedPhoto(val uri: Uri, val date: DateLabels)
+internal fun GalleryPhoto.labels(sort: PhotoSort, zone: java.time.ZoneId): DateLabels {
+    val ms = if (sort == PhotoSort.TAKEN) captureMs else addedSeconds * 1000L
+    if (ms <= 0L) return DateLabels("Без даты", "Без даты")
+    val date = java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    return DateLabels(date.format(monthFormat).replaceFirstChar { it.uppercaseChar() },date.format(dayFormat))
+}
+
 internal class GalleryPhoto(val id: Long, takenMs: Long?, val addedSeconds: Long) {
     val captureMs = takenMs?.takeIf { it > 0 } ?: (addedSeconds * 1000L)
 }
@@ -69,7 +80,7 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
     val room = MAX_PHOTOS - existing.size
     var selected by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
     var opened by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var photos by remember { mutableStateOf<List<Uri>?>(null) }
+    var photos by remember { mutableStateOf<List<DatedPhoto>?>(null) }
     var failed by remember { mutableStateOf(false) }
     val prefs = remember(ctx) { ctx.getSharedPreferences("gallery", android.content.Context.MODE_PRIVATE) }
     var sort by remember { mutableStateOf(PhotoSort.from(prefs.getString("sort", null))) }
@@ -78,7 +89,8 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
         if (!access) return@LaunchedEffect
         photos = null
         failed = false
-        val order = sort.order
+        val mode = sort
+        val order = mode.order
         try {
             photos = withContext(Dispatchers.IO) {
                 val base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -90,7 +102,11 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
                     items.add(GalleryPhoto(it.getLong(0), if (it.isNull(1)) null else it.getLong(1), it.getLong(2)))
                 } }
                 items.sortWith(order)
-                items.mapNotNull { photo -> ContentUris.withAppendedId(base,photo.id).takeUnless { it in existing } }
+                val zone = java.time.ZoneId.systemDefault()
+                items.mapNotNull { photo ->
+                    val uri = ContentUris.withAppendedId(base,photo.id)
+                    if (uri in existing) null else DatedPhoto(uri,photo.labels(mode,zone))
+                }
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true }
     }
@@ -132,19 +148,27 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
                     }
                     Text("Нажмите на фото для просмотра, на кружок для выбора",Modifier.padding(8.dp),style = MaterialTheme.typography.bodySmall)
                     val list = photos
+                    val months = remember(list) { list.orEmpty().groupBy { it.date.month } }
                     Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment = Alignment.Center) {
                         when {
                             failed -> Text("Не удалось открыть галерею. Используйте системный выбор.")
                             list == null -> CircularProgressIndicator()
                             list.isEmpty() -> Text("Нет доступных снимков")
                             else -> LazyVerticalGrid(GridCells.Adaptive(106.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                items(list,key = { it.toString() }) { uri ->
-                                    val number = selected.indexOf(uri) + 1
-                                    Box(Modifier.aspectRatio(1f).clickable { opened = uri }) {
-                                        AsyncImage(uri,"Посмотреть фото",Modifier.fillMaxSize(),contentScale = ContentScale.Crop)
-                                        IconButton(onClick = { toggle(uri) },enabled = number > 0 || selected.size < room,modifier = Modifier.align(Alignment.TopEnd)) {
-                                            Box(Modifier.size(30.dp).background(if (number > 0) Color(0xFF1565C0) else Color.Black.copy(alpha=.42f),CircleShape).border(2.dp,Color.White,CircleShape),contentAlignment = Alignment.Center) {
-                                                Text(if (number > 0) "$number" else "+",color = Color.White)
+                                months.forEach { (month, entries) ->
+                                    item(key = "month:$month", span = { GridItemSpan(maxLineSpan) }) {
+                                        Text(month, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                                            style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    items(entries, key = { it.uri.toString() }) { entry ->
+                                        val uri = entry.uri
+                                        val number = selected.indexOf(uri) + 1
+                                        Box(Modifier.aspectRatio(1f).clickable { opened = uri }) {
+                                            AsyncImage(uri,"Посмотреть фото",Modifier.fillMaxSize(),contentScale = ContentScale.Crop)
+                                            IconButton(onClick = { toggle(uri) },enabled = number > 0 || selected.size < room,modifier = Modifier.align(Alignment.TopEnd)) {
+                                                Box(Modifier.size(30.dp).background(if (number > 0) Color(0xFF1565C0) else Color.Black.copy(alpha=.42f),CircleShape).border(2.dp,Color.White,CircleShape),contentAlignment = Alignment.Center) {
+                                                    Text(if (number > 0) "$number" else "+",color = Color.White)
+                                                }
                                             }
                                         }
                                     }
@@ -159,22 +183,25 @@ fun GalleryDialog(existing: List<Uri>, close: () -> Unit, system: () -> Unit, ad
     }
     val list = photos ?: return
     opened?.let { uri ->
-        val index = list.indexOf(uri)
+        val index = list.indexOfFirst { it.uri == uri }
         val picked = uri in selected
-        if (index >= 0) PhotoViewer(uri,index,list.size,{ opened = list[it] },{ opened = null },
-            if (picked) "Убрать" else if (selected.size < room) "Выбрать" else "Лимит фото", picked || selected.size < room) {
+        if (index >= 0) PhotoViewer(uri,index,list.size,{ opened = list[it].uri },{ opened = null },
+            if (picked) "Убрать" else if (selected.size < room) "Выбрать" else "Лимит фото", picked || selected.size < room, date = list[index].date.day) {
             toggle(uri); opened = null
         }
     }
 }
 
 @Composable
-fun PhotoViewer(uri: Uri, index: Int, count: Int, move: (Int) -> Unit, close: () -> Unit, label: String, enabled: Boolean, action: () -> Unit) {
+fun PhotoViewer(uri: Uri, index: Int, count: Int, move: (Int) -> Unit, close: () -> Unit, label: String, enabled: Boolean, date: String? = null, action: () -> Unit) {
     val context = LocalContext.current
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp),verticalAlignment = Alignment.CenterVertically) {
-                Text("Фото ${index+1} / $count",Modifier.weight(1f),color = Color.White)
+                Column(Modifier.weight(1f)) {
+                    Text("Фото ${index+1} / $count",color = Color.White)
+                    if (date != null) Text(date, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                }
                 TextButton(onClick = close) { Text("Закрыть",color = Color.White) }
             }
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment = Alignment.Center) {
